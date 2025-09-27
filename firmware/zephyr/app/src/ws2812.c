@@ -37,6 +37,11 @@ static inline void ws2812_write_bit(bool bit)
 
 void ws2812_force_off(void)
 {
+    ws2812_set_rgb(0, 0, 0);
+}
+
+void ws2812_set_rgb(uint8_t r, uint8_t g, uint8_t b)
+{
     if (!device_is_ready(gpio_dev))
     {
         return;
@@ -47,11 +52,17 @@ void ws2812_force_off(void)
     k_busy_wait(300);
 
     unsigned int key = irq_lock();
-    for (int i = 0; i < 24; ++i)
+    /* SK6805 expects color bytes in GRB order */
+    uint8_t grb[3] = {g, r, b};
+    for (int byte = 0; byte < 3; ++byte)
     {
-        ws2812_write_bit(false);
+        uint8_t value = grb[byte];
+        for (int bit = 7; bit >= 0; --bit)
+        {
+            ws2812_write_bit((value >> bit) & 0x01);
+        }
     }
     gpio_pin_set_raw(gpio_dev, WS2812_GPIO_PIN, 0);
-    k_busy_wait(80);
     irq_unlock(key);
+    k_busy_wait(300);
 }

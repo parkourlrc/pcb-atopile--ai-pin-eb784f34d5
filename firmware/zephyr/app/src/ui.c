@@ -16,7 +16,27 @@ LOG_MODULE_REGISTER(ai_ui, LOG_LEVEL_INF);
 #define UI_NEOPIXEL_GPIO_PIN 21
 #define UI_RECORD_BLINK_PERIOD_MS 500
 
+#define UI_NEOPIXEL_RECORD_R 0x40
+#define UI_NEOPIXEL_RECORD_G 0x00
+#define UI_NEOPIXEL_RECORD_B 0x00
+
 static const struct device *ui_gpio_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
+static uint8_t ui_pixel_r;
+static uint8_t ui_pixel_g;
+static uint8_t ui_pixel_b;
+
+static void ui_set_pixel(uint8_t r, uint8_t g, uint8_t b)
+{
+    if (ui_pixel_r == r && ui_pixel_g == g && ui_pixel_b == b)
+    {
+        return;
+    }
+
+    ws2812_set_rgb(r, g, b);
+    ui_pixel_r = r;
+    ui_pixel_g = g;
+    ui_pixel_b = b;
+}
 
 void ui_init(void)
 {
@@ -37,19 +57,20 @@ void ui_init(void)
         {
             LOG_ERR("neopixel gpio configure failed: %d", rc);
         }
-        else
-        {
-            ws2812_force_off();
-        }
+
+        /* Small status LED stays on as a power indicator */
+        gpio_pin_set(ui_gpio_dev, UI_LED_GPIO_PIN, 1);
+
+        /* Ensure the WS2812 starts dark */
+        ui_set_pixel(0, 0, 0);
     }
 }
 
 void ui_tick(void)
 {
-    static bool led_on = false;
+    static bool blink_on = false;
     static bool last_recording = false;
     static int64_t next_toggle = 0;
-    static int64_t next_force_off = 0;
 
     bool recording = storage_is_recording();
     int64_t now = k_uptime_get();
@@ -58,37 +79,30 @@ void ui_tick(void)
     {
         if (!last_recording)
         {
-            next_toggle = now;
-        }
-
-        if (now >= next_toggle)
-        {
-            led_on = !led_on;
+            blink_on = true;
+            ui_set_pixel(UI_NEOPIXEL_RECORD_R, UI_NEOPIXEL_RECORD_G, UI_NEOPIXEL_RECORD_B);
             next_toggle = now + UI_RECORD_BLINK_PERIOD_MS;
-
-            if (ui_gpio_dev)
-            {
-                gpio_pin_set(ui_gpio_dev, UI_LED_GPIO_PIN, led_on ? 1 : 0);
-            }
+        }
+        else if (now >= next_toggle)
+        {
+            blink_on = !blink_on;
+            next_toggle = now + UI_RECORD_BLINK_PERIOD_MS;
+            ui_set_pixel(blink_on ? UI_NEOPIXEL_RECORD_R : 0,
+                         blink_on ? UI_NEOPIXEL_RECORD_G : 0,
+                         blink_on ? UI_NEOPIXEL_RECORD_B : 0);
         }
     }
     else
     {
-        if (now >= next_force_off)
+        if (last_recording)
         {
-            ws2812_force_off();
-            next_force_off = now + 1000;
+            ui_set_pixel(0, 0, 0);
         }
-
-        if (led_on)
+        else
         {
-            led_on = false;
-            if (ui_gpio_dev)
-            {
-                gpio_pin_set(ui_gpio_dev, UI_LED_GPIO_PIN, 0);
-            }
+            ui_set_pixel(0, 0, 0);
         }
-
+        blink_on = false;
         next_toggle = now + UI_RECORD_BLINK_PERIOD_MS;
     }
 

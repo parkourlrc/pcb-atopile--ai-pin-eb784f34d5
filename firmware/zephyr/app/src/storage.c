@@ -2,10 +2,10 @@
 #include <zephyr/fs/fs.h>
 #include <zephyr/storage/disk_access.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/posix/time.h>
 #include <ff.h>
 #include <string.h>
 #include <errno.h>
+#include <ctype.h>
 
 #include "audio.h"
 #include "storage.h"
@@ -30,18 +30,121 @@ static k_tid_t storage_tid;
 static volatile bool recording = false;
 static uint32_t segment_seconds = 300; // default 5 minutes
 static bool health_checked;
+static uint32_t recording_seq;
 
-static int wav_open(struct fs_file_t *file, char *path, size_t path_len, uint32_t sample_rate, uint16_t bits, uint16_t channels)
+static void resume_recording_sequence(void)
 {
-    // Generate filename with monotonic time
-    int64_t now_ms = k_uptime_get();
-    snprintk(path, path_len, "%s/%lld.wav", mount_point, (long long)now_ms);
+    struct fs_dir_t dir;
+    fs_dir_t_init(&dir);
+
+    int rc = fs_opendir(&dir, mount_point);
+    if (rc < 0)
+    {
+        LOG_WRN("fs_opendir %s failed: %d", mount_point, rc);
+        recording_seq = 0;
+        return;
+    }
+
+    struct fs_dirent entry;
+    uint32_t max_seq = 0;
+    bool found = false;
+
+    while (true)
+    {
+        rc = fs_readdir(&dir, &entry);
+        if (rc < 0)
+        {
+            LOG_WRN("fs_readdir failed: %d", rc);
+            break;
+        }
+
+        if (entry.name[0] == '\0')
+        {
+            break;
+        }
+
+        if (entry.type != FS_DIR_ENTRY_FILE)
+        {
+            continue;
+        }
+
+        if (strncmp(entry.name, "recording_", 10) != 0)
+        {
+            continue;
+        }
+
+        const char *dot = strrchr(entry.name, '.');
+        if (!dot || strcmp(dot, ".wav") != 0)
+        {
+            continue;
+        }
+
+        const char *digits = entry.name + 10;
+        if (digits >= dot)
+        {
+            continue;
+        }
+
+        uint32_t seq = 0;
+        bool valid = true;
+        while (digits < dot)
+        {
+            if (!isdigit((unsigned char)*digits))
+            {
+                valid = false;
+                break;
+            }
+            seq = (seq * 10U) + (uint32_t)(*digits - '0');
+            ++digits;
+        }
+
+        if (!valid)
+        {
+            continue;
+        }
+
+        if (!found || seq > max_seq)
+        {
+            max_seq = seq;
+            found = true;
+        }
+    }
+
+    fs_closedir(&dir);
+
+    if (found)
+    {
+        recording_seq = max_seq + 1U;
+        LOG_INF("Resuming recordings from existing max %u; next sequence %u", max_seq, recording_seq);
+    }
+    else
+    {
+        recording_seq = 0;
+        LOG_INF("No existing recording files found; sequence starts at 0");
+    }
+}
+
+static uint32_t format_recording_filename(char *path, size_t path_len)
+{
+    uint32_t seq = recording_seq++;
+    snprintk(path, path_len, "%s/recording_%04u.wav", mount_point, seq);
+    return seq;
+}
+
+static int wav_open(struct fs_file_t *file, char *path, size_t path_len, uint32_t sample_rate, uint16_t bits, uint16_t channels, uint32_t *out_seq)
+{
+    // Generate filename (ISO 8601 when RTC is set, otherwise uptime-based)
+    uint32_t seq = format_recording_filename(path, path_len);
 
     int rc = fs_open(file, path, FS_O_CREATE | FS_O_WRITE);
     if (rc < 0)
     {
         LOG_ERR("fs_open %s failed: %d", path, rc);
         return rc;
+    }
+    if (out_seq)
+    {
+        *out_seq = seq;
     }
     // Write a 44-byte WAV header placeholder; we will fix sizes on close
     uint8_t header[44] = {0};
@@ -160,6 +263,7 @@ bool storage_is_recording(void)
 static int ensure_mount(void)
 {
     static bool mounted = false;
+    static bool attempted_format;
     if (mounted)
         return 0;
 
@@ -189,9 +293,8 @@ static int ensure_mount(void)
     rc = disk_access_read("SD", boot_sector, 0, 1);
     if (rc == 0)
     {
-        const uint32_t inspect_len = 64;
         blank_boot_sector = true;
-        for (uint32_t i = 0; i < inspect_len; ++i)
+        for (size_t i = 0; i < sizeof(boot_sector); ++i)
         {
             if (boot_sector[i] != 0x00)
             {
@@ -206,20 +309,31 @@ static int ensure_mount(void)
     }
 
     rc = fs_mount(&mp);
-    if (rc == -ENODEV && blank_boot_sector)
+    if (rc == -ENODEV && blank_boot_sector && !attempted_format)
     {
-        LOG_WRN("No filesystem detected; formatting SD card");
+        LOG_INF("Blank SD detected; performing initial format");
+        int mkfs_rc = fs_mkfs(FS_FATFS, (uintptr_t)mp.storage_dev, NULL, 0);
+        if (mkfs_rc)
+        {
+            LOG_ERR("Initial fs_mkfs failed: %d", mkfs_rc);
+            attempted_format = true;
+            return mkfs_rc;
+        }
+        attempted_format = true;
+        rc = fs_mount(&mp);
+    }
+
+    if (rc == -ENODEV && !attempted_format)
+    {
+        LOG_WRN("Mount failed; formatting SD card");
         int mkfs_rc = fs_mkfs(FS_FATFS, (uintptr_t)mp.storage_dev, NULL, 0);
         if (mkfs_rc)
         {
             LOG_ERR("fs_mkfs failed: %d", mkfs_rc);
-            rc = mkfs_rc;
+            return mkfs_rc;
         }
-        else
-        {
-            LOG_INF("SD card formatted, retrying mount");
-            rc = fs_mount(&mp);
-        }
+        attempted_format = true;
+        rc = fs_mount(&mp);
     }
     if (rc == 0)
     {
@@ -248,49 +362,24 @@ static int storage_health_check(void)
     char path[32];
     snprintk(path, sizeof(path), "%s/storage_health.txt", mount_point);
 
-    /* Remove previous file if it exists so we always rewrite fresh content */
-    int rc = fs_unlink(path);
-    if (rc < 0 && rc != -ENOENT)
-    {
-        LOG_WRN("Failed to unlink %s: %d", path, rc);
-    }
-
     struct fs_file_t file;
     fs_file_t_init(&file);
-
-    rc = fs_open(&file, path, FS_O_CREATE | FS_O_RDWR);
+    int rc = fs_open(&file, path, FS_O_CREATE | FS_O_RDWR);
     if (rc < 0)
     {
-        LOG_ERR("health file open failed: %d", rc);
         return rc;
     }
 
-    char payload[64];
-    int len = snprintk(payload, sizeof(payload), "ok %lld ms\n", (long long)k_uptime_get());
-    if (len < 0)
+    static const char payload[] = "ok\n";
+    size_t wrote = fs_write(&file, payload, sizeof(payload) - 1U);
+    fs_sync(&file);
+    fs_close(&file);
+    if (wrote != sizeof(payload) - 1U)
     {
-        fs_close(&file);
-        return -EINVAL;
-    }
-
-    rc = fs_write(&file, payload, len);
-    if (rc < 0)
-    {
-        LOG_ERR("health file write failed: %d", rc);
-        fs_close(&file);
-        return rc;
-    }
-    if (rc != len)
-    {
-        LOG_ERR("health file write short: %d/%d", rc, len);
-        fs_close(&file);
         return -EIO;
     }
 
-    fs_sync(&file);
-    fs_close(&file);
     health_checked = true;
-    LOG_INF("SD card write self-test passed (%s)", path);
     return 0;
 }
 
@@ -303,7 +392,7 @@ static void storage_thread(void *p1, void *p2, void *p3)
     int rc;
     while ((rc = ensure_mount()) != 0)
     {
-        k_sleep(K_SECONDS(1));
+        k_sleep(K_MSEC(200));
     }
 
     rc = storage_health_check();
@@ -312,13 +401,9 @@ static void storage_thread(void *p1, void *p2, void *p3)
         LOG_ERR("SD health check failed: %d", rc);
     }
 
-    // Create root dir if needed
-    struct fs_dirent ent;
-    rc = fs_stat(mount_point, &ent);
-    if (rc < 0)
-    {
-        LOG_WRN("Root missing? rc=%d", rc);
-    }
+    LOG_INF("Storage ready; starting audio capture");
+
+    resume_recording_sequence();
 
     struct fs_file_t file;
     fs_file_t_init(&file);
@@ -327,7 +412,8 @@ static void storage_thread(void *p1, void *p2, void *p3)
 
     audio_start();
 
-    rc = wav_open(&file, path, sizeof(path), AI_AUDIO_SAMPLE_RATE_HZ, AI_AUDIO_BITS_PER_SAMPLE, AI_AUDIO_CHANNELS);
+    uint32_t segment_seq = 0;
+    rc = wav_open(&file, path, sizeof(path), AI_AUDIO_SAMPLE_RATE_HZ, AI_AUDIO_BITS_PER_SAMPLE, AI_AUDIO_CHANNELS, &segment_seq);
     if (rc)
     {
         LOG_ERR("Failed to open wav file: %d", rc);
@@ -335,6 +421,7 @@ static void storage_thread(void *p1, void *p2, void *p3)
     }
     file_open = true;
     recording = true;
+    LOG_INF("Recording segment %u started -> %s", segment_seq, path);
 
     const uint32_t bytes_per_sec = AI_AUDIO_SAMPLE_RATE_HZ * AI_AUDIO_CHANNELS * (AI_AUDIO_BITS_PER_SAMPLE / 8);
     uint32_t bytes_written_this_segment = 0;
@@ -382,17 +469,26 @@ static void storage_thread(void *p1, void *p2, void *p3)
         if (k_uptime_get() >= segment_end)
         {
             // rotate
+            uint32_t completed_seq = segment_seq;
+            LOG_INF("Rotating recording segment %u (%s)", completed_seq, path);
+            off_t segment_size = fs_tell(&file);
+            if (segment_size < 0)
+            {
+                segment_size = 0;
+            }
             wav_finalize(&file);
             fs_close(&file);
             file_open = false;
-            LOG_INF("Recording segment complete (%s, %u bytes)", path, bytes_written_this_segment);
-            rc = wav_open(&file, path, sizeof(path), AI_AUDIO_SAMPLE_RATE_HZ, AI_AUDIO_BITS_PER_SAMPLE, AI_AUDIO_CHANNELS);
+            LOG_INF("Recording segment %u complete (%s, %lld bytes)", completed_seq, path, (long long)segment_size);
+            rc = wav_open(&file, path, sizeof(path), AI_AUDIO_SAMPLE_RATE_HZ, AI_AUDIO_BITS_PER_SAMPLE, AI_AUDIO_CHANNELS, &segment_seq);
             if (rc)
             {
                 LOG_ERR("rotate open failed: %d", rc);
                 goto out;
             }
             file_open = true;
+            bytes_written_this_segment = 0;
+            LOG_INF("Recording segment %u started -> %s", segment_seq, path);
             segment_end = k_uptime_get() + (int64_t)segment_seconds * 1000;
         }
     }

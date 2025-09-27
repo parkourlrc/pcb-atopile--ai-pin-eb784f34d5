@@ -10,7 +10,7 @@
 
 LOG_MODULE_REGISTER(ai_pin, LOG_LEVEL_INF);
 
-#define FW_REVISION 8
+#define FW_REVISION 10
 #define RECORD_SEGMENT_SECONDS 30U
 
 static void start_workers(void)
