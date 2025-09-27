@@ -4,38 +4,57 @@ This directory will contain the Zephyr application for the AI Pin firmware.
 
 Quickstart
 
-- Ensure you have a Zephyr workspace (e.g., `~/zephyrproject`) and Zephyr SDK installed (e.g., `~/zephyr-sdk-0.17.2`).
-- This app targets ESP32‑C3 DevKitM and uses a device‑tree overlay to enable I2S and SPI SD (CS on GPIO4).
+- Install Docker and pull the Zephyr build image (`ghcr.io/zephyrproject-rtos/zephyr-build:latest`).
+- Prepare a Zephyr west workspace (e.g., `~/zephyrproject`) following the upstream docs; all `west` commands below run inside Docker.
+- This app targets ESP32‑C3 DevKitM and uses a device-tree overlay to enable I2S and SPI SD (CS on GPIO4).
 
 Environment setup (recommended once)
 
 ```
-# Create/use a Python venv for west/cmake integration
-/opt/homebrew/bin/python3 -m venv "$HOME/zephyr-venv"
-source "$HOME/zephyr-venv/bin/activate"
-pip install -U pip west
+mkdir -p ~/zephyrproject
+docker run --rm -it \
+  -v ~/zephyrproject:/workdir \
+  -w /workdir \
+  ghcr.io/zephyrproject-rtos/zephyr-build:latest \
+  west init -m https://github.com/zephyrproject-rtos/zephyr --mr main .
 
-# Use your Zephyr workspace and SDK
-cd "$HOME/zephyrproject"
-export ZEPHYR_SDK_INSTALL_DIR="$HOME/zephyr-sdk-0.17.2"
-export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
-west zephyr-export
+docker run --rm -it \
+  -v ~/zephyrproject:/workdir \
+  -w /workdir \
+  ghcr.io/zephyrproject-rtos/zephyr-build:latest \
+  west update
+
+docker run --rm -it \
+  -v ~/zephyrproject:/workdir \
+  -w /workdir \
+  ghcr.io/zephyrproject-rtos/zephyr-build:latest \
+  west zephyr-export
 ```
 
 Build
 
 ```
-source "$HOME/zephyr-venv/bin/activate"
-cd "$HOME/zephyrproject"
-west build -b esp32c3_devkitm /Users/nicholaskrstevski/github/ai_pin/firmware/zephyr/app -p always -- \
-  -DDTC_OVERLAY_FILE=boards/esp32c3_devkitm.overlay
+docker run --rm -it \
+  -v ~/zephyrproject:/workdir/zephyrproject \
+  -v /path/to/ai-pin/firmware/zephyr:/workdir/project \
+  -w /workdir/zephyrproject \
+  ghcr.io/zephyrproject-rtos/zephyr-build:latest \
+  west build -b esp32c3_devkitm /workdir/project/app -p always -- \
+    -DDTC_OVERLAY_FILE=boards/esp32c3_devkitm.overlay
 ```
 
 Flash
 
 ```
-west flash
+docker run --rm -it \
+  -v ~/zephyrproject:/workdir/zephyrproject \
+  -v /path/to/ai-pin/firmware/zephyr:/workdir/project \
+  -w /workdir/zephyrproject \
+  --device /dev/ttyUSB0 \
+  ghcr.io/zephyrproject-rtos/zephyr-build:latest \
+  west flash
 ```
+(Adjust `--device` for your serial adapter. On macOS, enable USB passthrough in Docker Desktop or flash from the host.)
 
 Notes
 
@@ -73,19 +92,25 @@ Testing checklist (abridged)
 
 Use one of the following options to view logs at 115200 baud.
 
-Option A: west monitor (recommended if west is in your venv PATH)
+Option A: Docker + west monitor (recommended)
 
 ```
-source "$HOME/zephyr-venv/bin/activate"
-cd "$HOME/zephyrproject"
-west espressif monitor -p /dev/cu.usbmodem1101 -b 115200
+docker run --rm -it \
+  -v ~/zephyrproject:/workdir/zephyrproject \
+  --device /dev/ttyUSB0 \
+  -w /workdir/zephyrproject \
+  ghcr.io/zephyrproject-rtos/zephyr-build:latest \
+  west espressif monitor -p /dev/ttyUSB0 -b 115200
 # Quit with: Ctrl-]
 ```
 
-Option B: Python miniterm (no west required)
+Option B: Python miniterm from Docker
 
 ```
-python -m serial.tools.miniterm /dev/cu.usbmodem1101 115200
+docker run --rm -it \
+  --device /dev/ttyUSB0 \
+  ghcr.io/zephyrproject-rtos/zephyr-build:latest \
+  python -m serial.tools.miniterm /dev/ttyUSB0 115200
 # Quit with: Ctrl-]
 ```
 
@@ -99,7 +124,7 @@ screen /dev/cu.usbmodem1101 115200
 ## Troubleshooting serial
 
 - If you see only ROM boot messages and no Zephyr logs, the port may be reset into bootloader. Try another app that does not toggle DTR/RTS, such as miniterm or screen.
-- If `west` is not found, ensure your venv is active: `source "$HOME/zephyr-venv/bin/activate"` and that west is installed: `pip install -U west` then `west --version`.
+- If `west` is not found, ensure you are invoking it through Docker and confirm availability with `docker run --rm ghcr.io/zephyrproject-rtos/zephyr-build:latest west --version`.
 - To list ports: `ls /dev/cu.*` and pick the `usbmodem` (ESP32-C3 USB CDC) device.
 
 ## Expected boot logs
