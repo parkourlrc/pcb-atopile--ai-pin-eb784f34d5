@@ -14,12 +14,13 @@
     status = "okay";
     pinctrl-0 = <&spim2_ai_default>;
     pinctrl-names = "default";
-    cs-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>; // microSD CS on GPIO4 per ai-pin.ato
+    cs-gpios = <&gpio0 4 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; // microSD CS on GPIO4 per ai-pin.ato
 
     sdcard: spi-slot@0 {
         compatible = "zephyr,sdhc-spi-slot";
         reg = <0>;
-        spi-max-frequency = <4000000>;
+        spi-max-frequency = <400000>;
+        power-delay-ms = <200>;
         status = "okay";
         mmc {
             compatible = "zephyr,sdmmc-disk";
@@ -30,7 +31,9 @@
 };
 
 &i2s {
-    status = "disabled";
+    status = "okay";
+    pinctrl-0 = <&i2s_ai_default>;
+    pinctrl-names = "default";
 };
 
 &dma {
@@ -47,10 +50,23 @@
         group1 {
             pinmux = <SPIM2_MISO_GPIO8>,
                      <SPIM2_SCLK_GPIO10>;
+            bias-pull-up;
         };
         group2 {
             pinmux = <SPIM2_MOSI_GPIO7>;
-            output-low;
+            bias-pull-up;
+        };
+    };
+
+    i2s_ai_default: i2s_ai_default {
+        group1 {
+            pinmux = <I2S_O_BCK_GPIO0>,
+                     <I2S_O_WS_GPIO3>;
+            output-enable;
+        };
+        group2 {
+            pinmux = <I2S_I_SD_GPIO1>;
+            input-enable;
         };
     };
 };

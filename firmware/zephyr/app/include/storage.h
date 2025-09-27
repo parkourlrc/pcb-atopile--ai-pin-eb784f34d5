@@ -16,3 +16,4 @@ void storage_end_recording(void);
 
 // Status helpers
 bool storage_is_mounted(void);
+bool storage_is_recording(void);
