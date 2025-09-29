@@ -5,7 +5,6 @@
 #include <ff.h>
 #include <string.h>
 #include <errno.h>
-#include <ctype.h>
 
 #include "audio.h"
 #include "storage.h"
@@ -32,15 +31,31 @@ static uint32_t segment_seconds = 300; // default 5 minutes
 static bool health_checked;
 static uint32_t recording_seq;
 
+static bool char_is_digit(char c)
+{
+    return (c >= '0') && (c <= '9');
+}
+
 static void resume_recording_sequence(void)
 {
     struct fs_dir_t dir;
     fs_dir_t_init(&dir);
 
-    int rc = fs_opendir(&dir, mount_point);
+    char root_path[16];
+    int root_len = snprintk(root_path, sizeof(root_path), "%s/", mount_point);
+    if (root_len < 0 || root_len >= (int)sizeof(root_path))
+    {
+        LOG_WRN("Failed to build root path for %s", mount_point);
+        recording_seq = 0;
+        return;
+    }
+
+    LOG_INF("Scanning existing recordings under %s", root_path);
+
+    int rc = fs_opendir(&dir, root_path);
     if (rc < 0)
     {
-        LOG_WRN("fs_opendir %s failed: %d", mount_point, rc);
+        LOG_WRN("fs_opendir %s failed: %d", root_path, rc);
         recording_seq = 0;
         return;
     }
@@ -48,6 +63,7 @@ static void resume_recording_sequence(void)
     struct fs_dirent entry;
     uint32_t max_seq = 0;
     bool found = false;
+    uint32_t scanned = 0;
 
     while (true)
     {
@@ -89,7 +105,7 @@ static void resume_recording_sequence(void)
         bool valid = true;
         while (digits < dot)
         {
-            if (!isdigit((unsigned char)*digits))
+            if (!char_is_digit(*digits))
             {
                 valid = false;
                 break;
@@ -108,6 +124,7 @@ static void resume_recording_sequence(void)
             max_seq = seq;
             found = true;
         }
+        ++scanned;
     }
 
     fs_closedir(&dir);
@@ -115,7 +132,7 @@ static void resume_recording_sequence(void)
     if (found)
     {
         recording_seq = max_seq + 1U;
-        LOG_INF("Resuming recordings from existing max %u; next sequence %u", max_seq, recording_seq);
+        LOG_INF("Found %u existing recording files; resuming from %u", scanned, recording_seq);
     }
     else
     {
@@ -264,17 +281,29 @@ static int ensure_mount(void)
 {
     static bool mounted = false;
     static bool attempted_format;
+    static uint32_t init_timeout_reports;
     if (mounted)
         return 0;
 
     // Allow card power-up settle
     k_sleep(K_MSEC(200));
     int rc = disk_access_init("SD");
+    if (rc == -ETIMEDOUT)
+    {
+        if ((init_timeout_reports++ % 10U) == 0U)
+        {
+            LOG_WRN("SD init timed out (rc=%d); waiting for card", rc);
+        }
+        return -ENODEV;
+    }
+    init_timeout_reports = 0U;
     if (rc)
     {
         LOG_ERR("disk_access_init failed: %d", rc);
         return rc;
     }
+
+    LOG_INF("SD init completed");
 
     uint32_t sector_size = 0;
     bool blank_boot_sector = false;
@@ -390,8 +419,13 @@ static void storage_thread(void *p1, void *p2, void *p3)
     ARG_UNUSED(p3);
 
     int rc;
+    uint32_t mount_poll = 0;
     while ((rc = ensure_mount()) != 0)
     {
+        if ((mount_poll++ % 10U) == 0U)
+        {
+            LOG_INF("Waiting for SD card; ensure_mount rc=%d", rc);
+        }
         k_sleep(K_MSEC(200));
     }
 
