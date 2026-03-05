@@ -1,4 +1,4 @@
-requires-atopile: 0.11.1
+requires-atopile: ^0.14.0
 
 paths:
   src: ./
@@ -24,35 +24,34 @@ builds:
 dependencies:
 - type: registry
   identifier: atopile/espressif-esp32-c3
-  release: 0.1.4
-- type: registry
-  identifier: atopile/microphones
-  release: 0.2.0
-- type: registry
-  identifier: atopile/usb-connectors
   release: 0.3.0
 - type: registry
-  identifier: atopile/ti-bq25185
-  release: 0.1.0
-- type: registry
-  identifier: atopile/st-ldk220
+  identifier: atopile/microphones
   release: 0.2.1
 - type: registry
+  identifier: atopile/usb-connectors
+  release: 0.4.1
+- type: registry
+  identifier: atopile/ti-bq25185
+  release: 0.3.0
+- type: file
+  identifier: atopile/st-ldk220
+  path: st-ldk220
+- type: registry
   identifier: atopile/buttons
-  release: 0.2.4
+  release: 0.4.0
 - type: registry
   identifier: atopile/batteries
-  release: 0.2.0
-- type: registry
+  release: 0.2.3
+- type: file
   identifier: atopile/sd-card
-  release: 0.1.6
-
+  path: sd-card
 - type: file
   identifier: atopile/logos
   path: logos
 - type: registry
   identifier: atopile/indicator-leds
-  release: 0.1.4
+  release: 0.2.3
 - type: registry
   identifier: atopile/opsco-sk6805-ec20
-  release: 0.3.0
+  release: 0.4.1

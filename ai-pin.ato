@@ -6,15 +6,14 @@ import I2C
 import SPI
 import I2S
 import Resistor
-import ElectricLogic
 
-from "atopile/espressif-esp32-c3/esp32_c3_mini.ato" import ESP32_C3_MINI_1_driver
+from "atopile/espressif-esp32-c3/espressif-esp32-c3-mini.ato" import ESP32_C3_MINI_1
 from "atopile/usb-connectors/usb-connectors.ato" import USB2_0TypeCHorizontalConnector
 from "atopile/st-ldk220/st-ldk220.ato" import LDK220M_R
 from "atopile/microphones/tdk_invensense_ics_43434.ato" import TDK_InvenSense_ICS_43434
-from "atopile/ti-bq25185/ti-bq25185.ato" import BQ25185_driver
+from "atopile/ti-bq25185/ti-bq25185.ato" import TI_BQ25185
 from "atopile/sd-card/sd-card-slots.ato" import MicroSDCardAssemblyWithRemovableSPI
-from "atopile/batteries/eemb_battery_lp402535.ato" import EMB_BATTERY_LP402535_driver
+from "atopile/batteries/batteries.ato" import EMB_BATTERY_LP402535
 from "atopile/logos/logos.ato" import atopile_logo_4x4mm
 from "atopile/indicator-leds/indicator-leds.ato" import LEDIndicatorRed
 from "atopile/opsco-sk6805-ec20/opsco-sk6805-ec20.ato" import OPSCO_SK6805_EC20
@@ -31,26 +30,25 @@ module AIPin:
     assert power_3v3.voltage within 2.97V to 3.15V
 
     # --- Core components ---
-    mcu = new ESP32_C3_MINI_1_driver
+    mcu = new ESP32_C3_MINI_1
     usb_c = new USB2_0TypeCHorizontalConnector
     ldo = new LDK220M_R
 
     # --- Battery ---
-    battery = new EMB_BATTERY_LP402535_driver
+    battery = new EMB_BATTERY_LP402535
     battery.model.capacity = 300mAh
-    assert battery.model.voltage is 3V to 4.2V
+    assert battery.model.voltage within 3V to 4.2V
 
     # --- Battery charger ---
-    charger = new BQ25185_driver
-    charger.charge_current_limit = battery.model.capacity / 2h +/- 10%
-    charger.battery_voltage_limit_high = 4.2V
-    charger.battery_voltage_limit_low = 3.0V
+    charger = new TI_BQ25185
+    charger.charge_current_limit = battery.model.capacity / 2 hour +/- 10%
+    charger.battery_regulation_voltage = 4.2V +/- 1%
 
     # Temperature sensor - 10k ohm dummy resistor
     temp_sensor = new Resistor
     temp_sensor.resistance = 10kohm +/- 1%
     temp_sensor.package = "0402"
-    charger.temperature_sense_manual_reset_control.line ~> temp_sensor ~> power_3v3.lv
+    charger.temp_sense.line ~> temp_sensor ~> power_3v3.lv
 
     # --- Microphone (I2S) ---
     mic = new TDK_InvenSense_ICS_43434
@@ -60,12 +58,12 @@ module AIPin:
 
     # --- Power tree ---
     power_vbus_5v ~ usb_c.usb.usb_if.buspower
-    power_vbus_5v ~ charger.power_vbus
+    power_vbus_5v ~ charger.power_input
 
     battery.power ~ power_batt
-    power_batt ~ charger.power_batt
+    power_batt ~ charger.power_battery
 
-    charger.power_sys ~> ldo ~> power_3v3
+    charger.power_system ~> ldo ~> power_3v3
 
     power_3v3 ~ mcu.power
     power_3v3 ~ mic.power
